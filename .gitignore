@@ -1,12 +1,56 @@
-# Ignore the gfpgan directory and all its content
-gfpgan/
-
-# Ignore the specific model files
-models/GFPGANv1.4.pth
-models/inswapper_128_fp16.onnx
-
-# Ignore all __pycache__ directories anywhere within the repo
-**/__pycache__/
-
-# Ignore the venv directory (virtual environment)
+# Python virtual environments
 venv/
+env/
+
+# Python cache
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Model files (large binary files)
+gfpgan/
+models/*.pth
+models/*.onnx
+models/*.pkl
+models/*.bin
+
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Generated app bundles
+*.app/
+
+# User-uploaded content
+faces/
+
+# Test images and outputs
+*_test_*.jpg
+*_sig*.jpg
+obs_test_*.jpg
+real_idx*.jpg
+gui_test*.jpg
+
+# Camera configuration (user-specific)
+camera_mapping.json
+
+# Test scripts (development only)
+test_*.py
+DIAGNOSE.py
+QUICK_TEST.py
+quick_camera_test.py
+find_real_indices.py
+verify_camera_indices.py
+setup_camera_mapping.py
+camera_selector.py
+
+# Build scripts (keep create_app.sh as it may be useful)
+# create_app.sh
+
+# Documentation (keep these for reference)
+# OBS_CAMERA_FIX_README.md
+# OBS_CAMERA_FIX_REPORT.md
+# SOLUTION_README.md

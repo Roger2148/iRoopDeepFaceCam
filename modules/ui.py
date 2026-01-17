@@ -13,6 +13,7 @@ from modules.face_analyser import get_one_face, get_one_face_left, get_one_face_
 from modules.capturer import get_video_frame, get_video_frame_total
 from modules.processors.frame.core import get_frame_processors_modules
 from modules.processors.frame.face_swapper import estimate_head_rotation
+from modules.camera_utils import open_camera_by_name
 
 from modules.utilities import is_image, is_video, resolve_relative_path, has_image_extension
 import numpy as np
@@ -73,9 +74,17 @@ class LiveSwapWorker:
         self.new_height = height
         self.change_res_flag = True
 
+    def switch_camera(self, camera_index):
+        """Switch to a different camera index"""
+        self.camera_index = camera_index
+        self.change_res_flag = True  # This will trigger camera reopening in process_loop
+
     def process_loop(self):
-        # Initial Setup
-        self.camera = cv2.VideoCapture(self.camera_index)
+        # Initial Setup - Use open_camera_by_name for better reliability on macOS
+        self.camera = open_camera_by_name(self.camera_index)
+        if self.camera is None:
+            # Fallback to regular OpenCV if our function fails
+            self.camera = cv2.VideoCapture(self.camera_index, cv2.CAP_AVFOUNDATION)
         self.camera.set(cv2.CAP_PROP_FRAME_WIDTH, modules.ui.PREVIEW_DEFAULT_WIDTH)
         self.camera.set(cv2.CAP_PROP_FRAME_HEIGHT, modules.ui.PREVIEW_DEFAULT_HEIGHT)
         self.camera.set(cv2.CAP_PROP_FPS, 60)
@@ -84,7 +93,9 @@ class LiveSwapWorker:
             # --- HANDLE RESOLUTION CHANGE ---
             if self.change_res_flag:
                 if self.camera.isOpened(): self.camera.release()
-                self.camera = cv2.VideoCapture(self.camera_index)
+                self.camera = open_camera_by_name(self.camera_index)
+                if self.camera is None:
+                    self.camera = cv2.VideoCapture(self.camera_index, cv2.CAP_AVFOUNDATION)
                 self.camera.set(cv2.CAP_PROP_FRAME_WIDTH, self.new_width)
                 self.camera.set(cv2.CAP_PROP_FRAME_HEIGHT, self.new_height)
                 self.camera.set(cv2.CAP_PROP_FPS, 60)
@@ -766,22 +777,34 @@ def create_root(start: Callable[[], None], destroy: Callable[[], None]) -> ctk.C
     camera_label = ctk.CTkLabel(ui_container, text="Select Camera:")
     camera_label.place(relx=0.03, rely=button_y, relwidth=button_width+0.05)
 
-    # Get available cameras
+    # Get available cameras using new detection method
     try:
-        available_cameras = enumerate_cameras()
-        camera_names = [f"{cam.name} ({cam.index})" for cam in available_cameras]
-        if not camera_names:
-           
-           initial_camera = "Select Default Camera"
-           modules.globals.camera_index = 0
+        from modules.camera_utils import get_cameras_for_ui
+        camera_names, camera_indices_list = get_cameras_for_ui()
+
+        if camera_names and len(camera_names) > 0:
+            initial_camera = camera_names[0]
+            modules.globals.camera_index = camera_indices_list[0]
         else:
-          # Set the initial camera if available
-          initial_camera = camera_names[0]
-        
-    except Exception:
-          camera_names = ["Select Default Camera"]
-          initial_camera = "Select Default Camera"
-          modules.globals.camera_index = 0
+            camera_names = ["Default Camera (0)"]
+            initial_camera = "Default Camera (0)"
+            modules.globals.camera_index = 0
+
+    except Exception as e:
+        print(f"Error getting cameras: {e}")
+        # Fallback to old method
+        try:
+            available_cameras = enumerate_cameras()
+            camera_names = [f"{cam.name} ({cam.index})" for cam in available_cameras]
+            if not camera_names:
+                initial_camera = "Select Default Camera"
+                modules.globals.camera_index = 0
+            else:
+                initial_camera = camera_names[0]
+        except Exception:
+            camera_names = ["Select Default Camera"]
+            initial_camera = "Select Default Camera"
+            modules.globals.camera_index = 0
         
     camera_var = ctk.StringVar(value=initial_camera)
     camera_optionmenu = ctk.CTkOptionMenu(ui_container, values=camera_names if camera_names else ["Select Default Camera"],
@@ -818,15 +841,33 @@ def create_root(start: Callable[[], None], destroy: Callable[[], None]) -> ctk.C
     return root
 
 def select_camera(*args):
-    
+
     camera_info = modules.globals.camera_var.get()
-    
+
     # Extract the camera index from the selected string
-    if camera_info == "Default Camera":
+    # Format examples:
+    # "🎥 OBS Virtual Camera (Index 0)"
+    # "MacBook Pro Camera (Index 1)"
+    # "video_1920x1080_8UC3_15.00_0 (1200)" (old format)
+    # "Default Camera"
+
+    if camera_info == "Default Camera" or camera_info == "Select Default Camera":
          modules.globals.camera_index = 0 # default 0
     else:
-         camera_index = int(camera_info.split('(')[-1][:-1])
-         modules.globals.camera_index = camera_index
+        try:
+            # Try new format first: "Camera Name (Index N)"
+            if "Index " in camera_info:
+                index_str = camera_info.split("Index ")[-1].split(")")[0]
+                modules.globals.camera_index = int(index_str)
+            else:
+                # Fall back to old format: "name (N)"
+                camera_index = int(camera_info.split('(')[-1][:-1])
+                modules.globals.camera_index = camera_index
+            print(f"Selected camera index: {modules.globals.camera_index}")
+        except (ValueError, IndexError) as e:
+            print(f"Could not parse camera index from '{camera_info}', using default 0: {e}")
+            modules.globals.camera_index = 0
+
     update_camera_resolution()
 
 
@@ -1076,8 +1117,12 @@ def create_preview(parent: ctk.CTkToplevel) -> ctk.CTkToplevel:
     return preview
     
 def update_status(text: str) -> None:
-    status_label.configure(text=text)
-    ROOT.update()
+    if status_label is not None:
+        status_label.configure(text=text)
+        ROOT.update()
+    else:
+        # UI not initialized yet, just print to console
+        print(f"Status: {text}")
 
 def update_tumbler(var: str, value: bool) -> None:
     modules.globals.fp_ui[var] = value
@@ -1481,11 +1526,11 @@ def update_preview_size(*args):
 
 def update_camera_resolution():
     global camera, worker, PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT
-    
+
     # 1. Threaded Mode (Fast)
-    # If the worker exists and is running, tell IT to change resolution
+    # If the worker exists and is running, tell IT to switch camera
     if 'worker' in globals() and worker is not None and not worker.stopped:
-        worker.set_resolution(PREVIEW_DEFAULT_WIDTH, PREVIEW_DEFAULT_HEIGHT)
+        worker.switch_camera(modules.globals.camera_index)
         return
 
     # 2. Legacy Mode (Old sequential way)
@@ -1493,7 +1538,9 @@ def update_camera_resolution():
     if camera is not None and camera.isOpened():
         camera_index = modules.globals.camera_index
         camera.release()
-        camera = cv2.VideoCapture(camera_index) 
+        camera = open_camera_by_name(camera_index)
+        if camera is None:
+            camera = cv2.VideoCapture(camera_index, cv2.CAP_AVFOUNDATION)
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, PREVIEW_DEFAULT_WIDTH)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, PREVIEW_DEFAULT_HEIGHT)
         camera.set(cv2.CAP_PROP_FPS, 60)
